@@ -99,3 +99,41 @@ class ConsoleTests(unittest.TestCase):
         self.tx.write_bytes(before)
         self.cli("add", ENTRY, True)
         self.assertEqual(before, self.tx.read_bytes())
+
+    def test_concurrent_change(self):
+        from budget_app.storage import ledger_lock
+        key = self.cli("add", ENTRY).split("id=")[1].strip()
+        before = self.tx.read_bytes()
+        with ledger_lock(self.root):
+            for cmd in ("update -amount 10", "delete"):
+                self.cli(f"{cmd} -id {key}", fail=True)
+        self.assertEqual(before, self.tx.read_bytes())
+        self.cli(f"update -amount 10 -id {key}")
+        self.assertIn("10 | 점심", self.cli("list"))
+
+    def test_codes_and_logs(self):
+        cases = [(["list"], 0), (["list", "-limit", "0"], 2),
+                 (["import", "-from", str(self.root / "missing.csv")], 3),
+                 (["delete", "-id", "secret-id"], 2)]
+        for args, code in cases:
+            result = subprocess.run([sys.executable, "-m", "budget_app", "-data-dir",
+                                     str(self.root), "-verbose", *args],
+                                    capture_output=True, text=True)
+            self.assertEqual(result.returncode, code, result.stderr)
+            self.assertIn("[로그]", result.stderr)
+            self.assertNotIn("secret-id", result.stderr)
+            self.assertNotIn("[로그]", result.stdout)
+        (self.root / ".budget.lock").mkdir()
+        result = subprocess.run([sys.executable, "-m", "budget_app", "-data-dir",
+                                 str(self.root), "list"], capture_output=True)
+        self.assertEqual(result.returncode, 4)
+
+    def test_restore_after_delete(self):
+        key = self.cli("add", ENTRY).split("id=")[1].strip()
+        self.cli("backup")
+        self.cli(f"delete -id {key}")
+        restored = self.root / "restored"
+        with zipfile.ZipFile(next(self.root.glob("*.zip"))) as archive:
+            archive.extractall(restored)
+        self.assertIn(key, self.cli(f"list -data-dir {restored}"))
+        self.assertNotIn(key, self.cli("list"))

@@ -1,5 +1,7 @@
 import argparse
+import csv
 import sys
+from time import perf_counter
 from dataclasses import asdict
 from functools import wraps
 from itertools import chain
@@ -9,7 +11,7 @@ from unicodedata import east_asian_width
 
 from .model import Transaction, day, month, new_id, positive
 from .service import BudgetService, FIELDS, newest
-from .storage import Repository, read, write
+from .storage import LedgerBusy, ledger_lock, Repository, read, write
 
 
 def guarded(fn: Callable[[], None]) -> Callable[[], int]:
@@ -19,11 +21,33 @@ def guarded(fn: Callable[[], None]) -> Callable[[], int]:
             fn()
             return 0
         except (EOFError, KeyboardInterrupt):
-            print("[오류] 입력 중단. 명령을 다시 실행하세요.", file=sys.stderr)
+            message, hint, code = "입력 중단", "명령을 다시 실행하세요.", 130
+        except LedgerBusy as error:
+            message, hint, code = str(error), "기존 작업이 끝난 후 최신 거래를 조회하세요.", 4
+        except OSError as error:
+            message, hint, code = str(error), "파일 경로, 접근 권한과 남은 공간을 확인하세요.", 3
+        except (ValueError, csv.Error) as error:
+            message, hint, code = str(error), "-help와 입력값, 데이터 형식을 확인하세요.", 2
         except Exception as error:
-            print(f"[오류] {error}\n[힌트] -help로 입력 형식과 파일 경로·권한을 확인하세요.",
-                  file=sys.stderr)
-        return 1
+            message, hint, code = str(error), "장부를 보존하고 백업과 비교하세요.", 1
+        print(f"[오류] {message}\n[힌트] {hint}", file=sys.stderr)
+        return code
+    return run
+
+
+def timed(fn: Callable[[argparse.Namespace], None]) -> Callable[[argparse.Namespace], None]:
+    """개인 거래 정보는 기록하지 않고 명령명, 결과, 소요 시간만 남긴다."""
+    @wraps(fn)
+    def run(args: argparse.Namespace) -> None:
+        start = perf_counter()
+        status = "실패"
+        try:
+            fn(args)
+            status = "성공"
+        finally:
+            if getattr(args, "verbose", False):
+                elapsed = (perf_counter() - start) * 1000
+                print(f"[로그] {args.cmd} {status} {elapsed:.1f}ms", file=sys.stderr)
     return run
 
 
@@ -31,6 +55,8 @@ class Parser(argparse.ArgumentParser):
     def __init__(self, **kwargs):
         super().__init__(allow_abbrev=False, add_help=False, **kwargs)
         self.add_argument("-h", "-help", "--help", action="help", help="사용법")
+        self.option("verbose", action="store_true", default=argparse.SUPPRESS,
+                    help="명령 결과와 실행 시간 출력")
         self.option("data-dir", default=argparse.SUPPRESS, help="저장 폴더 (기본 ./data)")
 
     def option(self, name: str, **kwargs) -> None:
@@ -117,7 +143,17 @@ def table(rows: Iterable[Transaction]) -> None:
 @guarded
 def main() -> None:
     a = parser().parse_args()
-    repo = Repository(Path(getattr(a, "data_dir", "data")))
+    execute(a)
+
+
+@timed
+def execute(a: argparse.Namespace) -> None:
+    root = Path(getattr(a, "data_dir", "data"))
+    with ledger_lock(root):
+        dispatch(a, Repository(root))
+
+
+def dispatch(a: argparse.Namespace, repo: Repository) -> None:
     service = BudgetService(repo)
     cmd = a.cmd
     if hasattr(a, "month") and (cmd != "export" or a.month):

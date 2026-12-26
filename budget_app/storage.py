@@ -72,3 +72,22 @@ class Repository:
             for source in self.paths:
                 archive.write(source, source.name)
         return path
+
+
+class LedgerBusy(Exception):
+    """동일 장부에 이미 실행 중인 명령이 있다."""
+
+
+@contextmanager
+def ledger_lock(root: Path) -> Iterator[None]:
+    """초기화부터 교체까지 한 프로세스만 장부에 접근하도록 직렬화한다."""
+    root.mkdir(parents=True, exist_ok=True)
+    lock = root / ".budget.lock"
+    try:
+        lock.mkdir()
+    except FileExistsError:
+        raise LedgerBusy(f"장부 사용 중 ({lock})") from None
+    try:
+        yield
+    finally:
+        lock.rmdir()
