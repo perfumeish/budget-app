@@ -60,8 +60,12 @@ class Repository:
         write(self.categories, ({"name": name} for name in sorted(names)))
 
     def transactions(self) -> Iterator[Transaction]:
-        for row in read(self.tx):
-            yield Transaction(**row)
+        for number, row in enumerate(read(self.tx), 1):
+            try:
+                yield Transaction(**row)
+            except (TypeError, ValueError) as error:
+                raise ValueError(
+                    f"{self.tx} {number}행 손상: {error}. 백업을 확인하세요.") from None
 
     def save(self, rows: Iterable[Transaction]) -> None:
         write(self.tx, (asdict(t) for t in rows))

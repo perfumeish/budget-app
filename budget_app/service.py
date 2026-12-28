@@ -1,5 +1,6 @@
 import calendar
 import csv
+import heapq
 import sqlite3
 from collections import Counter
 from contextlib import closing
@@ -15,6 +16,18 @@ FIELDS = ["date", "type", "category", "amount", "memo", "tags"]
 
 
 def newest(rows: Iterable[Transaction], limit: int | None) -> Iterator[Transaction]:
+    """Stream latest-first.
+
+    A finite limit keeps only the best N rows on the heap, so `list -limit 20`
+    uses O(limit) memory while reading the file once. Without a limit the
+    result set is unbounded, so an anonymous temporary SQLite database keeps
+    the sort off the Python heap and yields rows back in order.
+    """
+    if limit is not None:
+        for _, t in heapq.nlargest(limit, enumerate(rows),
+                                   key=lambda pair: (pair[1].date, pair[0])):
+            yield t
+        return
     # An unnamed temporary database keeps the sort off the Python heap.
     with closing(sqlite3.connect("")) as db:
         db.execute("PRAGMA temp_store=FILE")
@@ -22,8 +35,7 @@ def newest(rows: Iterable[Transaction], limit: int | None) -> Iterator[Transacti
         db.executemany("INSERT INTO results VALUES(?,?,?,?,?,?,?)",
                        ((t.id, t.date, t.type, t.category, str(t.amount), t.memo, t.tags)
                         for t in rows))
-        for row in db.execute("SELECT * FROM results ORDER BY d DESC,rowid DESC LIMIT ?",
-                              (limit or -1,)):
+        for row in db.execute("SELECT * FROM results ORDER BY d DESC,rowid DESC"):
             yield Transaction(*row)
 
 

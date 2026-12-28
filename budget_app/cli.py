@@ -197,8 +197,9 @@ def dispatch(a: argparse.Namespace, repo: Repository) -> None:
         print(*service.summary(a.month, positive(a.top)), sep="\n")
     elif cmd == "budget":
         amount = service.budget(a.month, positive(a.amount) if a.action == "set" else None)
-        print("[저장 완료]" if a.action == "set" else "", a.month, "예산",
-              f"{amount}원" if amount else "미설정")
+        prefix = "[저장 완료] " if a.action == "set" else ""
+        shown = f"{amount}원" if amount is not None else "미설정"
+        print(f"{prefix}{a.month} 예산 {shown}")
     elif cmd == "export":
         if not a.month and not (a.start and a.end):
             raise ValueError("-month 또는 -from과 -to를 함께 지정하세요.")
